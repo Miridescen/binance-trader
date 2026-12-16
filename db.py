@@ -340,6 +340,13 @@ def init_db():
             updated_at  TEXT
         );
 
+        -- 策略数值参数（看板可调；含义、默认值与上下限见各策略的参数模块，如 real_24h_params.py）
+        CREATE TABLE IF NOT EXISTS strategy_param (
+            key         TEXT PRIMARY KEY,
+            value       INTEGER NOT NULL,
+            updated_at  TEXT
+        );
+
         -- 一键平仓请求标志（看板下指令 → 对应交易进程循环里取走并执行，reason=一键平仓）
         CREATE TABLE IF NOT EXISTS force_close_flag (
             key          TEXT PRIMARY KEY,   -- real_8h / real_24h
@@ -411,6 +418,10 @@ def init_db():
         """)
 
         # ALTER TABLE 不支持 IF NOT EXISTS，用 try 兼容
+        try:
+            conn.execute("ALTER TABLE open_log_24h ADD COLUMN size_mult INTEGER")   # 该组开仓时的仓位倍数
+        except Exception:
+            pass  # 字段已存在
         try:
             conn.execute("ALTER TABLE open_log ADD COLUMN close_reason TEXT")
         except Exception:
@@ -853,14 +864,15 @@ def insert_open_log_24h(row: dict) -> int:
     """开仓 INSERT，返回新行 id（其他字段后续 update 回填）"""
     row = dict(row)
     row.setdefault("open_anchor", None)
+    row.setdefault("size_mult", None)
     with get_conn() as conn:
         cur = conn.execute("""
             INSERT INTO open_log_24h (open_anchor, open_time, close_time, symbol, side, entry_price,
                 close_price, position_amt, leverage, unrealized_pnl, roe_pct,
-                open_commission, close_commission, funding_fee, close_reason)
+                open_commission, close_commission, funding_fee, close_reason, size_mult)
             VALUES (:open_anchor, :open_time, :close_time, :symbol, :side, :entry_price,
                 :close_price, :position_amt, :leverage, :unrealized_pnl, :roe_pct,
-                :open_commission, :close_commission, :funding_fee, :close_reason)
+                :open_commission, :close_commission, :funding_fee, :close_reason, :size_mult)
         """, row)
         return cur.lastrowid
 
@@ -949,6 +961,24 @@ def get_all_switches() -> dict:
     with get_conn() as conn:
         rows = conn.execute("SELECT key, enabled FROM strategy_switch").fetchall()
         return {r["key"]: bool(r["enabled"]) for r in rows}
+
+
+# ── strategy_param 操作（看板可调的数值参数；校验由各策略参数模块负责）──────────────
+
+def get_param(key: str):
+    """返回参数值；没设置过返回 None。"""
+    with get_conn() as conn:
+        r = conn.execute("SELECT value FROM strategy_param WHERE key = ?", (key,)).fetchone()
+        return None if r is None else r["value"]
+
+
+def set_param(key: str, value: int):
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO strategy_param (key, value, updated_at) VALUES (?, ?, datetime('now','localtime')) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (key, value),
+        )
 
 
 # ── force_close_flag（一键平仓请求，看板 set / 交易进程 pop）──────────────

@@ -8,6 +8,7 @@ from flask_cors import CORS
 from binance_client import auth_get, auth_get_with, get_all_mark_prices
 from virtual_trade_window import _calc_pnl as _virtual_calc_pnl   # 与模拟盘同一口径（3x / 10U）
 import db
+import real_24h_params
 
 
 app = Flask(__name__)
@@ -455,6 +456,36 @@ def set_switch():
         return jsonify({"error": f"参数错误：key 需为已知开关（{'/'.join(SWITCH_KEYS)}），enabled 需为布尔"}), 400
     db.set_switch(key, enabled)
     return jsonify({"ok": True, "key": key, "enabled": enabled})
+
+
+def _size_mult_view(mult: int) -> dict:
+    tp, sl = real_24h_params.risk_lines(mult)
+    return {"mult": mult, "tp": tp, "sl": sl}
+
+
+@app.route("/api/size_mult_24h")
+def get_size_mult_24h():
+    """24h 仓位倍数：next=下一组要用的；current=当前持仓组开仓时的（无持仓为 null）。"""
+    p = real_24h_params
+    rows = db.get_open_log_24h_unclosed()
+    return jsonify({
+        "next": _size_mult_view(p.get_size_mult()),
+        "current": _size_mult_view(p.batch_size_mult(rows)) if rows else None,
+        "min": p.SIZE_MULT_MIN, "max": p.SIZE_MULT_MAX,
+        "tp_per_unit": p.TP_PER_UNIT, "sl_per_unit": p.SL_PER_UNIT,
+        "margin_per_pos": p.MARGIN_PER_POS, "leverage": p.LEVERAGE, "top_n": p.TOP_N,
+    })
+
+
+@app.route("/api/size_mult_24h", methods=["POST"])
+def set_size_mult_24h():
+    """设置 24h 下一组的仓位倍数。body: {value: int}。不影响已有持仓。"""
+    data = request.get_json(force=True, silent=True)
+    try:
+        value = real_24h_params.set_size_mult(data.get("value") if isinstance(data, dict) else None)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True, "next": _size_mult_view(value)})
 
 
 @app.route("/api/force_close", methods=["POST"])

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Row, Col, Table, Spin, Button, Select, Switch, message, Modal } from 'antd'
+import { Row, Col, Table, Spin, Button, Select, Switch, InputNumber, message, Modal } from 'antd'
 import { ReloadOutlined, WalletOutlined, DollarOutlined, FireOutlined } from '@ant-design/icons'
 import axios from 'axios'
 import { PnlCell, Num, Chip, Panel, PageHeader, Stat } from '../components/ui'
@@ -124,8 +124,60 @@ function SwitchChip({ label, checked, disabled, onChange, alert }) {
   )
 }
 
+// ── 24h 仓位倍数：看板可调，只影响下一组（上下限与止盈/止损系数都来自 /api/size_mult_24h，前端不另写）──
+function SizeMultChip({ info, balance, onSaved }) {
+  const [draft, setDraft] = useState(null)   // null = 弹窗关闭
+  const [saving, setSaving] = useState(false)
+  const valid = info && Number.isInteger(draft) && draft >= info.min && draft <= info.max
+  const sl = valid ? draft * info.sl_per_unit : 0
+
+  const save = async () => {
+    setSaving(true)
+    try {
+      await axios.post('/api/size_mult_24h', { value: draft })
+      message.success(`已改为 ${draft} 倍，下一次 00:30 开仓生效（当前持仓不变）`)
+      setDraft(null)
+      onSaved()
+    } catch (e) {
+      message.error(e.response?.data?.error || '保存失败，请重试')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <>
+      <span className="switch-chip">
+        下组倍数 {info ? `${info.next.mult}x` : '—'}
+        <Button size="small" type="link" style={{ padding: '0 4px' }} disabled={!info}
+          onClick={() => setDraft(info.next.mult)}>调整</Button>
+      </span>
+      <Modal title="调整 24h 仓位倍数" open={draft !== null} onCancel={() => setDraft(null)} onOk={save}
+        okText="确认修改" cancelText="取消" confirmLoading={saving}
+        okButtonProps={{ disabled: !valid || draft === info?.next.mult }}>
+        {info && (
+          <>
+            <p>
+              倍数（{info.min}～{info.max} 的整数）：{' '}
+              <InputNumber min={info.min} max={info.max} precision={0} value={draft} onChange={v => setDraft(v ?? 0)} />
+            </p>
+            {valid && (
+              <ul style={{ paddingLeft: 18, lineHeight: 1.9 }}>
+                <li>每单保证金 {info.margin_per_pos * draft}U，{info.top_n} 单共 {info.margin_per_pos * info.top_n * draft}U（名义 {info.margin_per_pos * info.top_n * info.leverage * draft}U）</li>
+                <li>整组止盈 +{draft * info.tp_per_unit}U，止损 −{sl}U</li>
+                {balance > 0 && <li>止损一次约占账户余额 {(sl / balance * 100).toFixed(1)}%</li>}
+              </ul>
+            )}
+            <p className="muted">只对下一次开仓生效；{info.current ? `当前持仓仍按 ${info.current.mult} 倍的止盈止损线执行。` : '当前无持仓。'}</p>
+          </>
+        )}
+      </Modal>
+    </>
+  )
+}
+
 // ── 账户头卡：名称 + 策略说明 + 开关 + 余额/保证金/浮盈 ──
-function AccountHeader({ tag, tagTone, name, note, rt, switches, switchesLoaded, toggleSwitch, switchKey, slKey, slLabel, psKey, psLabel, btcKey, btcLabel }) {
+function AccountHeader({ tag, tagTone, name, note, rt, switches, switchesLoaded, toggleSwitch, switchKey, slKey, slLabel, psKey, psLabel, btcKey, btcLabel, extraChip }) {
   const configured = rt?.configured !== false
   const hasError = configured && rt?.error
   const positions = rt?.positions || []
@@ -151,6 +203,7 @@ function AccountHeader({ tag, tagTone, name, note, rt, switches, switchesLoaded,
             <SwitchChip label={btcLabel} checked={switches[btcKey] === true} disabled={!switchesLoaded}
               alert={switches[btcKey] === true} onChange={v => toggleSwitch(btcKey, v, 'btc')} />
           )}
+          {extraChip}
         </>
       }
     >
@@ -269,6 +322,7 @@ export default function Dashboard() {
   const [timeFilter, setTimeFilter] = useState('all') // 8h 按时段筛选
   // 开关：real_* 自动开单（默认开）；stoploss_* 组内止损（默认关）。真值以 /api/switches 为准
   const [switches, setSwitches] = useState({ real_8h: true, real_24h: true, stoploss_8h: false, stoploss_24h: false, presettle_24h: false, btcfilter_24h: false })
+  const [sizeMult, setSizeMult] = useState(null) // 24h 仓位倍数 {next, current, min, max, ...}
   const [switchesLoaded, setSwitchesLoaded] = useState(false) // 首次成功拉到 /api/switches 前，开关灰掉，不把挂载默认值当真相展示
 
   const fetchAll = async () => {
@@ -276,12 +330,13 @@ export default function Dashboard() {
     setLoadingLog(true)
     // 各请求独立结算：任一接口失败（如 /api/realtime 因币安抖动返回 500）不影响其余；
     // 开关状态尤其必须独立刷新——它是“止损/自动开单是否已武装”的唯一显示依据
-    const [r1, r2, r3, r4, r5] = await Promise.allSettled([
+    const [r1, r2, r3, r4, r5, r6] = await Promise.allSettled([
       axios.get('/api/realtime'),
       axios.get('/api/open_log_8h'),
       axios.get('/api/realtime_24h'),
       axios.get('/api/open_log_24h'),
       axios.get('/api/switches'),
+      axios.get('/api/size_mult_24h'),
     ])
     const ok = r => r.status === 'fulfilled' && r.value?.data && !r.value.data.error
     if (ok(r1)) setRt(r1.value.data)
@@ -289,6 +344,7 @@ export default function Dashboard() {
     if (r3.status === 'fulfilled') setRt24(r3.value.data || null)
     if (r4.status === 'fulfilled') setLogs24(r4.value.data || [])
     if (ok(r5)) { setSwitches(s => ({ ...s, ...r5.value.data })); setSwitchesLoaded(true) } // 合并而非整体替换，避免覆盖刚点的乐观状态
+    setSizeMult(ok(r6) ? r6.value.data : null)
     setUpdatedRt(new Date().toLocaleTimeString())
     setLoadingRt(false)
     setLoadingLog(false)
@@ -334,6 +390,9 @@ export default function Dashboard() {
   const loserBatches24 = useMemo(() => groupBatches(logs24, '跌幅榜-空（无过滤）'), [logs24])
   const net24 = loserBatches24.reduce((a, b) => a + b.net_pnl, 0)
 
+  // 24h 说明与止损标签显示的是“正在生效”的线：有持仓按持仓组的倍数，没持仓按下一组的
+  const active24 = sizeMult ? (sizeMult.current || sizeMult.next) : null
+
   const switchProps = { switches, switchesLoaded, toggleSwitch }
 
   return (
@@ -370,10 +429,11 @@ export default function Dashboard() {
         <Col xs={24} lg={12}>
           <div className="panel-stack">
             <AccountHeader tag="子账号2" tagTone="purple" name="24h 实盘" rt={rt24}
-              note="组内 +195U 提前平，否则 23:56 前定时平（00:00 结算前清仓，15x 仓位）"
-              switchKey="real_24h" slKey="stoploss_24h" slLabel="止损 −390U"
+              note={`组内 ${active24 ? `+${active24.tp}U` : '止盈线'} 提前平，否则 23:56 前定时平（00:00 结算前清仓${active24 ? `，${sizeMult.current ? '当前持仓' : '下一组'} ${active24.mult}x 仓位` : ''}）`}
+              switchKey="real_24h" slKey="stoploss_24h" slLabel={active24 ? `止损 −${active24.sl}U` : '止损'}
               psKey="presettle_24h" psLabel="结算前平 ≤−0.30%"
-              btcKey="btcfilter_24h" btcLabel="BTC ≤−0.75% 不开" {...switchProps} />
+              btcKey="btcfilter_24h" btcLabel="BTC ≤−0.75% 不开"
+              extraChip={<SizeMultChip info={sizeMult} balance={rt24?.balance} onSaved={fetchAll} />} {...switchProps} />
             <PositionsBlock rt={rt24} strategyKey="real_24h" accountLabel="子账号2 · 24h" />
             <BatchBlock batches={loserBatches24} netPnl={net24} loading={loadingLog} />
           </div>

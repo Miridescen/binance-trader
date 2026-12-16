@@ -1,19 +1,20 @@
 """
-24h 周期实盘策略（子账号 · batch 隔离 + 组内 +195U 提前平仓，15x 仓位）。
+24h 周期实盘策略（子账号 · batch 隔离 + 组内提前止盈，仓位倍数看板可调）。
 
 与 real_trade_8h.py 逻辑完全一致，仅周期/阈值/开仓时刻/数据表不同：
   - 每天 1 个开仓周期：00:30，持仓至次日 00:00 前（WINDOW_HOURS=23.5）
   - 方向：跌幅榜-空（无过滤）TOP10（复用 real_trade_4h.select_top10("跌幅榜")）
   - BTC 过滤（开关 BTCFILTER_KEY，默认关）：开仓时 BTC 24h 涨跌 ≤ -0.75% → 本周期不开新仓；已有持仓的监控/平仓不受影响
-  - 杠杆 3x，每单保证金 150 USDT（SIZE_MULT=15），名义 450 USDT
+  - 杠杆 3x，每单保证金 10U × 倍数、名义 30U × 倍数。倍数看板可调（默认值、上下限与止盈/止损线的唯一定义在 real_24h_params.py），
+    开仓时读一次并记入 open_log_24h.size_mult；中途改只影响下一组
   - 平仓（batch 隔离）：
       · 每个 batch =（open_anchor, side）一组 ~10 单，用 DB 记录的 entry_price + 实时标记价
         自行计算“合计浮盈”（税前，和虚拟盘 _calc_pnl 一致），互不干扰
-      · 合计浮盈 ≥ +195U（归一 +13 × SIZE_MULT）→ 整组立即市价平仓（close_reason 仍记为 组内+10u，作“组内提前止盈”类别标签）
+      · 合计浮盈 ≥ 止盈线（+13U × 该组倍数，15 倍 = +195U）→ 整组立即市价平仓（close_reason 仍记为 组内+10u，作“组内提前止盈”类别标签）
       · 到窗口末（open_anchor+23.5h = 次日 00:00）仍没触发 → 定时平仓：23:52 起限价 ladder、23:56 市价兜底，
         赶在 00:00 资金费结算前清仓（限价 ladder + 市价兜底，close_reason 仍记 24h_timed）
       · 结算前平（开关 PRESETTLE_KEY，默认关）：0/8/16 点结算前 5 分钟，本次预测费率 ≤ -0.30%/8h 的腿不论盈亏单独市价平（close_reason=结算前平）
-      · 组内止损（开关 STOPLOSS_KEY，默认关）：合计浮盈 ≤ -STOP_LOSS_PNL（归一 −26 × SIZE_MULT = 390U）→ 整组立即市价平（close_reason=止损）
+      · 组内止损（开关 STOPLOSS_KEY，默认关）：合计浮盈 ≤ 止损线（−26U × 该组倍数，15 倍 = −390U）→ 整组立即市价平（close_reason=止损）
   - 数据：open_log_24h 表（独立于 8h，避免 8h 进程误管 24h 仓），成交后回填真实 commission / funding_fee
 
 账户隔离：
@@ -48,9 +49,8 @@ from real_trade_4h import (
     ATTEMPT_INTERVAL_SEC, MAX_LIMIT_ATTEMPTS,
 )
 
-SIZE_MULT = 15                                      # 子账号2 开仓数量放大倍数（相对基准 10U/单；2026-11-14 由 7 调至 15，见 CHANGELOG）
-NOTIONAL  = MARGIN_PER_POS * LEVERAGE * SIZE_MULT    # 每单目标名义价值（450U = 150U 保证金 × 3x）
 import db
+from real_24h_params import get_size_mult, batch_size_mult, risk_lines
 
 logging.basicConfig(
     level=logging.INFO,
@@ -68,10 +68,6 @@ BTCFILTER_KEY = "btcfilter_24h" # BTC 过滤开关标识（看板可切换；默
 
 # ── 策略参数 ──
 WINDOW_HOURS      = 23.5                 # 窗口末=次日 00:00（原 24h→00:30）：定时平在 00:00 资金费结算前完成（A，见 CHANGELOG 2026-10-28）
-TP_PER_UNIT       = 13.0                 # 归一止盈线：每 1 倍仓位（10 单 × 30U 名义）对应的组内合计浮盈（2026-09-09 由 +10 调至 +13，依据扣费阈值扫描，见 CHANGELOG）
-SL_PER_UNIT       = 26.0                 # 归一止损线：每 1 倍仓位对应的组内合计浮亏（2026-11-12 由 30 收紧到 26，≈ 名义 8.7%，见 CHANGELOG）
-TARGET_GROUP_PNL  = TP_PER_UNIT * SIZE_MULT   # 组内合计浮盈 ≥ 此值 → 整组提前市价平（15x = +195U；随 SIZE_MULT 自动缩放，改倍数不必再手改）
-STOP_LOSS_PNL     = SL_PER_UNIT * SIZE_MULT   # 组内止损：合计浮亏 ≤ -此值 → 整组市价平（15x = 390U ≈ 名义 8.7%；受 STOPLOSS_KEY 开关控制）
 _last_sl_on       = None                # 止损开关上一次读到的状态，仅用于在切换时打一条日志
 PRESETTLE_RATE    = -0.30               # 结算前平阈值：该币本次预测资金费率 ≤ -0.30%/8h（回测 24h：≤-0.30% 且不论盈亏为最优，见 CHANGELOG）
 PRESETTLE_LEAD_MIN = 5                  # 结算点（北京 0/8/16 点整）前 N 分钟内检查
@@ -119,7 +115,7 @@ def btc_filter_blocks(anchor_ts: str) -> bool:
     return False
 
 
-def insert_open_record_24h(symbol: str, side_label: str, order_id: int, anchor_ts: str,
+def insert_open_record_24h(symbol: str, side_label: str, order_id: int, anchor_ts: str, size_mult: int,
                            order: dict | None = None) -> int | None:
     """开仓成交后按实际成交数据 INSERT open_log_24h。
     order: 上层 ladder 已查过订单就直接传进来复用，避免二次查单碰上币安状态延迟
@@ -147,7 +143,7 @@ def insert_open_record_24h(symbol: str, side_label: str, order_id: int, anchor_t
         "position_amt": executed, "leverage": LEVERAGE,
         "unrealized_pnl": None, "roe_pct": None,
         "open_commission": None, "close_commission": None,
-        "funding_fee": None, "close_reason": None,
+        "funding_fee": None, "close_reason": None, "size_mult": size_mult,
     }
     new_id = db.insert_open_log_24h(row)
     log.info(f"  {symbol} INSERT open_log_24h#{new_id}: entry={avg_price} qty={executed} @ {open_time}")
@@ -167,7 +163,7 @@ def _symbol_position(symbol: str) -> tuple[float, float]:
     return 0.0, 0.0
 
 
-def insert_open_from_position(symbol: str, side_label: str, anchor_ts: str) -> int | None:
+def insert_open_from_position(symbol: str, side_label: str, anchor_ts: str, size_mult: int) -> int | None:
     """按账户实际持仓入库（用于部分成交/兜底补齐后，保证 DB 记录=实际持仓）。
     open_time 用 anchor（周期 :30），保证回填账单时能覆盖窗口内全部成交。"""
     amt, entry = _symbol_position(symbol)
@@ -182,7 +178,7 @@ def insert_open_from_position(symbol: str, side_label: str, anchor_ts: str) -> i
         "position_amt": amt, "leverage": LEVERAGE,
         "unrealized_pnl": None, "roe_pct": None,
         "open_commission": None, "close_commission": None,
-        "funding_fee": None, "close_reason": None,
+        "funding_fee": None, "close_reason": None, "size_mult": size_mult,
     }
     new_id = db.insert_open_log_24h(row)
     log.info(f"  {symbol} INSERT open_log_24h#{new_id}（按实际持仓）: entry={entry} qty={amt}")
@@ -192,7 +188,9 @@ def insert_open_from_position(symbol: str, side_label: str, anchor_ts: str) -> i
 def run_open_cycle(anchor: datetime):
     """对每个方向开一批（batch）。限价 ladder + 市价兜底。阻塞执行。"""
     anchor_ts = anchor.strftime("%Y-%m-%d %H:%M:%S")
-    log.info(f"═══ 开仓周期开始 {anchor_ts}  LIVE={LIVE} ═══")
+    size_mult = get_size_mult()   # 整个周期只读一次：本组所有单、补单、入库都用同一个倍数
+    notional  = MARGIN_PER_POS * LEVERAGE * size_mult
+    log.info(f"═══ 开仓周期开始 {anchor_ts}  LIVE={LIVE}  倍数 {size_mult}x（每单名义 {notional}U） ═══")
 
     _, symbol_info = get_exchange_info()
 
@@ -208,7 +206,7 @@ def run_open_cycle(anchor: datetime):
         log.info(f"[观察模式] 将开 {len(targets)} 单（未真实下单、未写库）")
         for sym, side_label in targets:
             info = symbol_info.get(sym)
-            log.info(f"  [dry] SELL {sym}  名义 {NOTIONAL}U  ({side_label})")
+            log.info(f"  [dry] SELL {sym}  名义 {notional}U  ({side_label})")
         log.info(f"═══ 开仓周期结束 {anchor_ts}（观察模式） ═══\n")
         return
 
@@ -226,7 +224,7 @@ def run_open_cycle(anchor: datetime):
         except Exception as e:
             log.warning(f"  {sym} 取 mark 失败：{e}")
             continue
-        res = place_open_limit(sym, info, ref, notional=NOTIONAL)
+        res = place_open_limit(sym, info, ref, notional=notional)
         if res:
             res["side_label"] = side_label
             pending[sym] = res
@@ -253,7 +251,7 @@ def run_open_cycle(anchor: datetime):
             status = order.get("status", "UNKNOWN")
             if status == "FILLED":
                 log.info(f"  {sym} ✅ 已成交")
-                insert_open_record_24h(sym, data["side_label"], data["orderId"], anchor_ts, order=order)
+                insert_open_record_24h(sym, data["side_label"], data["orderId"], anchor_ts, size_mult, order=order)
                 continue
             if status == "PARTIALLY_FILLED":
                 still[sym] = data
@@ -262,7 +260,7 @@ def run_open_cycle(anchor: datetime):
             time.sleep(0.3)
             o2 = get_order(sym, data["orderId"])
             if o2.get("status") == "FILLED":
-                insert_open_record_24h(sym, data["side_label"], data["orderId"], anchor_ts, order=o2)
+                insert_open_record_24h(sym, data["side_label"], data["orderId"], anchor_ts, size_mult, order=o2)
                 continue
             ref = price_map.get(sym) or 0
             if not ref:
@@ -270,7 +268,7 @@ def run_open_cycle(anchor: datetime):
                     ref = get_mark_price(sym)
                 except Exception:
                     continue
-            new_res = place_open_limit(sym, data["info"], ref, notional=NOTIONAL)
+            new_res = place_open_limit(sym, data["info"], ref, notional=notional)
             if new_res:
                 new_res["side_label"] = data["side_label"]
                 still[sym] = new_res
@@ -290,7 +288,7 @@ def run_open_cycle(anchor: datetime):
                 mark = get_mark_price(sym)
             except Exception:
                 mark = 0
-            target = floor_to_step(NOTIONAL / mark, step) if mark else 0
+            target = floor_to_step(notional / mark, step) if mark else 0
             missing = floor_to_step(max(0.0, target - cur), step)
             if mark and missing > 0 and missing * mark >= info["min_notional"]:
                 res = auth_post("/fapi/v1/order", {
@@ -305,20 +303,20 @@ def run_open_cycle(anchor: datetime):
             elif cur > 0:
                 log.info(f"  {sym} 已有持仓 {cur}，差额不足最小名义，按实际入库")
             # 按实际持仓入库（哪怕只成交了部分，也保证 DB=实际）
-            insert_open_from_position(sym, data["side_label"], anchor_ts)
+            insert_open_from_position(sym, data["side_label"], anchor_ts, size_mult)
             time.sleep(0.15)
 
     # ── 开仓后对账兜底：凡本批次开过、账户有仓但 DB 没记录的，按实际持仓补录 ──
     # 防止币安查单状态延迟(FILLED→NEW)导致的漏记 → 隐形孤儿仓（永远不会被平）。
     try:
-        reconcile_open_batch(targets, anchor_ts)
+        reconcile_open_batch(targets, anchor_ts, size_mult)
     except Exception as e:
         log.error(f"开仓后对账异常：{e}", exc_info=True)
 
     log.info(f"═══ 开仓周期结束 {anchor_ts} ═══\n")
 
 
-def reconcile_open_batch(targets: list, anchor_ts: str):
+def reconcile_open_batch(targets: list, anchor_ts: str, size_mult: int):
     """开仓周期结束后核对：本批次选中的每个 symbol，若账户有持仓但 DB 里本 anchor 没记录，
     就按账户实际持仓补录，确保 “交易所有仓 = DB 有记录”。"""
     try:
@@ -334,7 +332,7 @@ def reconcile_open_batch(targets: list, anchor_ts: str):
     for sym, side_label in targets:
         if sym in held and sym not in recorded[side_label]:
             log.warning(f"  开仓对账：{sym} 账户有仓但本批次未入库 → 按实际持仓补录")
-            insert_open_from_position(sym, side_label, anchor_ts)
+            insert_open_from_position(sym, side_label, anchor_ts, size_mult)
 
 
 def _opened_already(anchor_ts: str, side_label: str) -> bool:
@@ -580,7 +578,7 @@ def monitor_batches():
     sl_on = db.get_switch(STOPLOSS_KEY)   # 每轮读一次，看板切换后下一轮（≤30s）即生效
     global _last_sl_on
     if sl_on != _last_sl_on:
-        log.info(f"[止损开关] {'开启' if sl_on else '关闭'}（组内合计浮盈 ≤ -{STOP_LOSS_PNL:.0f}U 整组市价平）")
+        log.info(f"[止损开关] {'开启' if sl_on else '关闭'}（组内合计浮盈触及止损线 → 整组市价平）")
         _last_sl_on = sl_on
     for (anchor, side), brows in batches.items():
         if not anchor:
@@ -591,13 +589,14 @@ def monitor_batches():
             continue
         window_end = anchor_dt + timedelta(hours=WINDOW_HOURS)
         pnl = batch_pnl(brows, price_map)
+        tp, sl = risk_lines(batch_size_mult(brows))   # 按该组开仓时的倍数算，不受之后改倍数影响
 
-        if pnl is not None and pnl >= TARGET_GROUP_PNL:
-            log.info(f"★ 组内止盈触发(≥{TARGET_GROUP_PNL:.0f}U)  {side} @ {anchor}  合计浮盈 {pnl:+.2f}U → 整组市价平")
+        if pnl is not None and pnl >= tp:
+            log.info(f"★ 组内止盈触发(≥{tp:.0f}U)  {side} @ {anchor}  合计浮盈 {pnl:+.2f}U → 整组市价平")
             close_batch(brows, reason="组内+10u", market_now=True)
             continue
-        if sl_on and pnl is not None and pnl <= -STOP_LOSS_PNL:
-            log.info(f"⛔ 组内止损触发(≤-{STOP_LOSS_PNL:.0f}U)  {side} @ {anchor}  合计浮盈 {pnl:+.2f}U → 整组市价平")
+        if sl_on and pnl is not None and pnl <= -sl:
+            log.info(f"⛔ 组内止损触发(≤-{sl:.0f}U)  {side} @ {anchor}  合计浮盈 {pnl:+.2f}U → 整组市价平")
             close_batch(brows, reason="止损", market_now=True)
             continue
         if now >= window_end - timedelta(minutes=CLOSE_PREP_MIN):
@@ -695,12 +694,20 @@ def main():
         log.warning("★ 观察模式（未设 REAL_24H_LIVE=1）：只选币/打印/计算，不下真单、不写库")
     log.info(f"  开仓：每天 {OPEN_HOURS} 点 {OPEN_MINUTE} 分")
     log.info(f"  方向：{[d[0] for d in DIRECTIONS]}，各 TOP{TOP_N}")
-    log.info(f"  平仓：组内浮盈 ≥ {TARGET_GROUP_PNL}U 提前市价平，否则窗口末定时平")
     log.info(f"  收尾：窗口末=开仓+{WINDOW_HOURS}h（次日 00:00 结算前），前 {CLOSE_PREP_MIN} 分钟起限价 ladder，前 {CLOSE_MARKET_MIN} 分钟市价兜底")
     log.info(f"  结算前平：开关={'开' if db.get_switch(PRESETTLE_KEY) else '关'}  结算前 {PRESETTLE_LEAD_MIN} 分钟，预测费率 ≤ {PRESETTLE_RATE:.2f}%/8h 的腿单独市价平（close_reason=结算前平）")
-    log.info(f"  止损：开关={'开' if db.get_switch(STOPLOSS_KEY) else '关'}  组内合计浮盈 ≤ -{STOP_LOSS_PNL:.0f}U → 整组市价平（看板可切，close_reason=止损）")
+    log.info(f"  止损：开关={'开' if db.get_switch(STOPLOSS_KEY) else '关'}（看板可切，close_reason=止损）")
     log.info(f"  BTC 过滤：开关={'开' if db.get_switch(BTCFILTER_KEY) else '关'}  开仓时 BTC 24h 涨跌 ≤ {BTC_FILTER_PCT:.2f}% → 本周期不开新仓")
-    log.info(f"  参数：{LEVERAGE}x  {MARGIN_PER_POS*SIZE_MULT}U/单  名义 {NOTIONAL}U（×{SIZE_MULT} 放大）")
+    held = db.get_open_log_24h_unclosed()
+    if held:
+        tp, sl = risk_lines(batch_size_mult(held))
+        log.info(f"  当前持仓：{len(held)} 单  倍数 {batch_size_mult(held)}x  止盈 +{tp:.0f}U / 止损 -{sl:.0f}U")
+    try:   # 只是打日志：倍数读取失败不能让进程起不来，否则已有持仓没人管（开仓时会再读，读不到就不开）
+        mult = get_size_mult()
+        tp, sl = risk_lines(mult)
+        log.info(f"  下一组：{LEVERAGE}x 杠杆  倍数 {mult}x（看板可调）  {MARGIN_PER_POS*mult}U/单  名义 {MARGIN_PER_POS*LEVERAGE*mult}U  止盈 +{tp:.0f}U / 止损 -{sl:.0f}U")
+    except Exception as e:
+        log.error(f"  下一组倍数读取失败，修正前不会开新仓：{e}")
 
     last_open_anchor = None   # 观察模式下用于同一 anchor 去重
     while True:
