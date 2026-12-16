@@ -50,6 +50,7 @@ from real_trade_4h import (
 )
 
 import db
+import btc_filter_log
 from real_24h_params import get_size_mult, batch_size_mult, risk_lines
 
 logging.basicConfig(
@@ -94,25 +95,31 @@ DIRECTIONS = [
 
 def btc_filter_blocks(anchor_ts: str) -> bool:
     """BTC 过滤：返回 True 表示现在不开仓。只拦开新仓，不影响监控/平仓。
-    - 开关关 → 不拦。
+    - 开关关 → 不拦，但照样记一行（便于研究“如果开着会不会拦”）。
     - BTC 24h 涨跌 ≤ BTC_FILTER_PCT → 拦下，且本周期后续不再重判。
     - 取不到 BTC 行情 → 先不开，开仓窗口内每轮重试；整个窗口都取不到则本周期不开。"""
     global _btc_skipped_anchor
-    if not db.get_switch(BTCFILTER_KEY):
-        return False
-    if _btc_skipped_anchor == anchor_ts:
+    on = db.get_switch(BTCFILTER_KEY)
+    if on and _btc_skipped_anchor == anchor_ts:
         return True
     try:
         pct = get_btc_change_pct()
     except Exception as e:
-        log.warning(f"[BTC 过滤] {anchor_ts} 取 BTC 24h 涨跌失败，暂不开仓，窗口内重试：{e}")
-        return True
-    if pct <= BTC_FILTER_PCT:
+        pct = None
+        log.warning(f"[BTC 过滤] {anchor_ts} 取 BTC 24h 涨跌失败（开关{'开，暂不开仓，窗口内重试' if on else '关，不影响开仓'}）：{e}")
+    hit = pct is not None and pct <= BTC_FILTER_PCT
+    blocked = on and (hit or pct is None)
+    if on and hit:
         _btc_skipped_anchor = anchor_ts
         log.info(f"[BTC 过滤] BTC 24h {pct:+.2f}% ≤ {BTC_FILTER_PCT:.2f}% → {anchor_ts} 本周期跳过开仓（持仓监控/平仓照常）")
-        return True
-    log.info(f"[BTC 过滤] BTC 24h {pct:+.2f}% > {BTC_FILTER_PCT:.2f}% → 正常开仓")
-    return False
+    elif pct is not None:
+        log.info(f"[BTC 过滤] BTC 24h {pct:+.2f}%（门槛 {BTC_FILTER_PCT:.2f}%，开关{'开' if on else '关'}）→ 正常开仓")
+    if LIVE:
+        try:   # 记录只供研究，写不进去也不能影响开仓
+            btc_filter_log.record(anchor_ts, pct, BTC_FILTER_PCT, on, blocked, get_size_mult())
+        except Exception as e:
+            log.error(f"[BTC 过滤] 写每日记录失败（不影响开仓）：{e}")
+    return blocked
 
 
 def insert_open_record_24h(symbol: str, side_label: str, order_id: int, anchor_ts: str, size_mult: int,

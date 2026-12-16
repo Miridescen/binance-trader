@@ -9,6 +9,7 @@ from binance_client import auth_get, auth_get_with, get_all_mark_prices
 from virtual_trade_window import _calc_pnl as _virtual_calc_pnl   # 与模拟盘同一口径（3x / 10U）
 import db
 import real_24h_params
+import btc_filter_log
 
 
 app = Flask(__name__)
@@ -461,6 +462,12 @@ def set_switch():
 def _size_mult_view(mult: int) -> dict:
     tp, sl = real_24h_params.risk_lines(mult)
     return {"mult": mult, "tp": tp, "sl": sl}
+
+
+@app.route("/api/btc_filter_log_24h")
+def get_btc_filter_log_24h():
+    """24h「BTC 过滤」每日记录，新的在前；被拦下的日子带推算结果 est_pnl / est_reason。"""
+    return jsonify(btc_filter_log.get_all())
 
 
 @app.route("/api/size_mult_24h")

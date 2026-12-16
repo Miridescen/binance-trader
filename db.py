@@ -347,6 +347,22 @@ def init_db():
             updated_at  TEXT
         );
 
+        -- 24h 实盘「BTC 过滤」每日记录（每个开仓周期一行，读写见 btc_filter_log.py）
+        CREATE TABLE IF NOT EXISTS btc_filter_log_24h (
+            open_anchor TEXT PRIMARY KEY,
+            btc_pct     REAL,               -- 开仓时 BTC 24h 涨跌（%）；NULL = 没取到
+            threshold   REAL,               -- 当时的门槛（%）
+            enabled     INTEGER NOT NULL,   -- 当时开关是否打开
+            blocked     INTEGER NOT NULL,   -- 1 = 被这个条件拦下，没开仓
+            size_mult   INTEGER,            -- 当时的仓位倍数（推算用）
+            updated_at  TEXT,
+            est_gross   REAL,               -- 以下仅被拦下的才有（U）：推算如果开了的毛利
+            est_fee     REAL,               -- 手续费（负数）
+            est_funding REAL,               -- 资金费（正=收入，负=支出）
+            est_pnl     REAL,               -- 净盈亏 = 毛利 + 手续费 + 资金费
+            est_reason  TEXT                -- 止盈 / 止损 / 到点平
+        );
+
         -- 一键平仓请求标志（看板下指令 → 对应交易进程循环里取走并执行，reason=一键平仓）
         CREATE TABLE IF NOT EXISTS force_close_flag (
             key          TEXT PRIMARY KEY,   -- real_8h / real_24h

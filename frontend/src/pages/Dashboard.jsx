@@ -281,6 +281,46 @@ function PositionsBlock({ rt, strategyKey, accountLabel }) {
   )
 }
 
+// ── 24h「BTC 过滤」每日记录：开了的显示真实净盈亏，被拦下的显示推算净盈亏 ──
+const btcLogColumns = [
+  { title: '日期', dataIndex: 'day', key: 'day', width: 64, render: v => <span className="num">{v}</span> },
+  { title: 'BTC 24h', dataIndex: 'btc_pct', key: 'btc_pct', width: 84, align: 'right',
+    render: v => v == null ? <span className="muted">没取到</span> : <PnlCell value={v} suffix="%" /> },
+  { title: '门槛', dataIndex: 'threshold', key: 'threshold', width: 72, align: 'right',
+    render: v => <span className="num muted">{v}%</span> },
+  { title: '结果', key: 'result', width: 150,
+    render: (_, r) => r.blocked ? <Chip tone="orange">没开</Chip>
+      : r.btc_pct != null && r.btc_pct <= r.threshold ? <span><Chip tone="green">放行</Chip> <span className="muted">开关关着，本会拦</span></span>
+      : <Chip tone="green">放行</Chip> },
+  { title: '净盈亏', dataIndex: 'pnl', key: 'pnl', width: 150, align: 'right',
+    render: (v, r) => v == null ? <span className="muted">{r.blocked ? '等收盘后推算' : '—'}</span>
+      : <span><PnlCell value={v} /> <span className="muted">{r.blocked ? `推算·${r.est_reason}` : '真实'}</span></span> },
+  { title: '手续费', dataIndex: 'fee', key: 'fee', width: 78, align: 'right', render: v => <PnlCell value={v} /> },
+  { title: '资金费', dataIndex: 'funding', key: 'funding', width: 78, align: 'right', render: v => <PnlCell value={v} /> },
+]
+
+function BtcLogBlock({ rows, batches, loading }) {
+  const pick = b => ({ pnl: b?.net_pnl, fee: b?.commission, funding: b?.funding })
+  const real = new Map(batches.filter(b => b.all_closed).map(b => [b.open_time_key, b]))
+  const data = rows.map(r => ({
+    ...r, key: r.open_anchor, day: r.open_anchor.slice(5, 10),
+    ...(r.blocked
+      ? { pnl: r.est_pnl, fee: r.est_fee, funding: r.est_funding }
+      : pick(real.get(r.open_anchor.slice(0, 16)))),
+  }))
+  const blocked = data.filter(r => r.blocked)
+  const est = blocked.reduce((a, r) => a + (r.est_pnl || 0), 0)
+
+  return (
+    <Panel flush title="BTC 过滤记录" subtitle={`${data.length} 天`}
+      extra={<span className="kv-inline">没开 {blocked.length} 天，推算合计 <PnlCell value={est} /></span>}>
+      <div className="sub-head"><span>推算 = 按模拟盘币价和当时的止盈止损算“如果开了”，已扣手续费（实盘平均费率）和资金费（币安真实费率）</span></div>
+      <Table columns={btcLogColumns} dataSource={data} loading={loading} size="small" scroll={{ x: 'max-content' }}
+        pagination={{ pageSize: 10, size: 'small' }} locale={{ emptyText: '从下一次 00:30 开始记录' }} />
+    </Panel>
+  )
+}
+
 // ── 按周期分组表 ──
 function BatchBlock({ batches, netPnl, loading, extra }) {
   return (
@@ -323,6 +363,7 @@ export default function Dashboard() {
   // 开关：real_* 自动开单（默认开）；stoploss_* 组内止损（默认关）。真值以 /api/switches 为准
   const [switches, setSwitches] = useState({ real_8h: true, real_24h: true, stoploss_8h: false, stoploss_24h: false, presettle_24h: false, btcfilter_24h: false })
   const [sizeMult, setSizeMult] = useState(null) // 24h 仓位倍数 {next, current, min, max, ...}
+  const [btcLog, setBtcLog] = useState([]) // 24h「BTC 过滤」每日记录
   const [switchesLoaded, setSwitchesLoaded] = useState(false) // 首次成功拉到 /api/switches 前，开关灰掉，不把挂载默认值当真相展示
 
   const fetchAll = async () => {
@@ -330,13 +371,14 @@ export default function Dashboard() {
     setLoadingLog(true)
     // 各请求独立结算：任一接口失败（如 /api/realtime 因币安抖动返回 500）不影响其余；
     // 开关状态尤其必须独立刷新——它是“止损/自动开单是否已武装”的唯一显示依据
-    const [r1, r2, r3, r4, r5, r6] = await Promise.allSettled([
+    const [r1, r2, r3, r4, r5, r6, r7] = await Promise.allSettled([
       axios.get('/api/realtime'),
       axios.get('/api/open_log_8h'),
       axios.get('/api/realtime_24h'),
       axios.get('/api/open_log_24h'),
       axios.get('/api/switches'),
       axios.get('/api/size_mult_24h'),
+      axios.get('/api/btc_filter_log_24h'),
     ])
     const ok = r => r.status === 'fulfilled' && r.value?.data && !r.value.data.error
     if (ok(r1)) setRt(r1.value.data)
@@ -345,6 +387,7 @@ export default function Dashboard() {
     if (r4.status === 'fulfilled') setLogs24(r4.value.data || [])
     if (ok(r5)) { setSwitches(s => ({ ...s, ...r5.value.data })); setSwitchesLoaded(true) } // 合并而非整体替换，避免覆盖刚点的乐观状态
     setSizeMult(ok(r6) ? r6.value.data : null)
+    if (ok(r7)) setBtcLog(r7.value.data)
     setUpdatedRt(new Date().toLocaleTimeString())
     setLoadingRt(false)
     setLoadingLog(false)
@@ -436,6 +479,7 @@ export default function Dashboard() {
               extraChip={<SizeMultChip info={sizeMult} balance={rt24?.balance} onSaved={fetchAll} />} {...switchProps} />
             <PositionsBlock rt={rt24} strategyKey="real_24h" accountLabel="子账号2 · 24h" />
             <BatchBlock batches={loserBatches24} netPnl={net24} loading={loadingLog} />
+            <BtcLogBlock rows={btcLog} batches={loserBatches24} loading={loadingLog} />
           </div>
         </Col>
       </Row>
