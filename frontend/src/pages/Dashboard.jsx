@@ -307,7 +307,7 @@ export default function Dashboard() {
         if (val) message.warning('已开启结算前平：0/8/16 点结算前 5 分钟，预测费率 ≤ −0.30% 的币单独市价平（不看盈亏）')
         else message.info('已关闭结算前平')
       } else if (kind === 'btc') {
-        if (val) message.warning('已开启 BTC 过滤：00:30 开仓时 BTC 24h 涨跌 ≤ −0.50% 就不开新仓（已有持仓照常）')
+        if (val) message.warning('已开启 BTC 过滤：00:30 开仓时 BTC 24h 涨跌 ≤ −0.75% 就不开新仓（已有持仓照常）')
         else message.info('已关闭 BTC 过滤')
       } else {
         if (val) message.success('已开启自动开单：下个周期恢复开仓')
@@ -373,7 +373,7 @@ export default function Dashboard() {
               note="组内 +195U 提前平，否则 23:56 前定时平（00:00 结算前清仓，15x 仓位）"
               switchKey="real_24h" slKey="stoploss_24h" slLabel="止损 −390U"
               psKey="presettle_24h" psLabel="结算前平 ≤−0.30%"
-              btcKey="btcfilter_24h" btcLabel="BTC ≤−0.50% 不开" {...switchProps} />
+              btcKey="btcfilter_24h" btcLabel="BTC ≤−0.75% 不开" {...switchProps} />
             <PositionsBlock rt={rt24} strategyKey="real_24h" accountLabel="子账号2 · 24h" />
             <BatchBlock batches={loserBatches24} netPnl={net24} loading={loadingLog} />
           </div>

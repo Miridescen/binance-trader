@@ -4,7 +4,7 @@
 与 real_trade_8h.py 逻辑完全一致，仅周期/阈值/开仓时刻/数据表不同：
   - 每天 1 个开仓周期：00:30，持仓至次日 00:00 前（WINDOW_HOURS=23.5）
   - 方向：跌幅榜-空（无过滤）TOP10（复用 real_trade_4h.select_top10("跌幅榜")）
-  - BTC 过滤（开关 BTCFILTER_KEY，默认关）：开仓时 BTC 24h 涨跌 ≤ -0.50% → 本周期不开新仓；已有持仓的监控/平仓不受影响
+  - BTC 过滤（开关 BTCFILTER_KEY，默认关）：开仓时 BTC 24h 涨跌 ≤ -0.75% → 本周期不开新仓；已有持仓的监控/平仓不受影响
   - 杠杆 3x，每单保证金 150 USDT（SIZE_MULT=15），名义 450 USDT
   - 平仓（batch 隔离）：
       · 每个 batch =（open_anchor, side）一组 ~10 单，用 DB 记录的 entry_price + 实时标记价
@@ -77,7 +77,7 @@ PRESETTLE_RATE    = -0.30               # 结算前平阈值：该币本次预�
 PRESETTLE_LEAD_MIN = 5                  # 结算点（北京 0/8/16 点整）前 N 分钟内检查
 _last_ps_on       = None                # 结算前平开关上一次状态，切换时打一条日志
 _presettle_done   = set()               # (结算点, 行id) 已处理：每腿每个结算点只尝试一次
-BTC_FILTER_PCT    = -0.50               # BTC 过滤阈值（%）：开仓时 BTC 24h 涨跌 ≤ 此值 → 本周期不开（依据见 CHANGELOG 2026-12-16）
+BTC_FILTER_PCT    = -0.75               # BTC 过滤阈值（%）：开仓时 BTC 24h 涨跌 ≤ 此值 → 本周期不开（依据见 CHANGELOG 2026-12-16）
 _btc_skipped_anchor = None              # 已被 BTC 过滤判定跳过的周期：同一周期只判一次，避免窗口内 BTC 反弹又开出来
 OPEN_HOURS        = (0,)                 # 开仓整点：每天 00:30
 OPEN_MINUTE       = 30
