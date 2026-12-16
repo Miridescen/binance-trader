@@ -4,6 +4,7 @@
 与 real_trade_8h.py 逻辑完全一致，仅周期/阈值/开仓时刻/数据表不同：
   - 每天 1 个开仓周期：00:30，持仓至次日 00:00 前（WINDOW_HOURS=23.5）
   - 方向：跌幅榜-空（无过滤）TOP10（复用 real_trade_4h.select_top10("跌幅榜")）
+  - BTC 过滤（开关 BTCFILTER_KEY，默认关）：开仓时 BTC 24h 涨跌 ≤ -0.50% → 本周期不开新仓；已有持仓的监控/平仓不受影响
   - 杠杆 3x，每单保证金 150 USDT（SIZE_MULT=15），名义 450 USDT
   - 平仓（batch 隔离）：
       · 每个 batch =（open_anchor, side）一组 ~10 单，用 DB 记录的 entry_price + 实时标记价
@@ -33,6 +34,7 @@ from datetime import datetime, timedelta
 
 from binance_client import (
     auth_get, auth_post, get_exchange_info, get_mark_price, get_all_mark_prices, get_all_funding_rates,
+    get_btc_change_pct,
 )
 # 复用 4h 实盘里已经过实盘验证的下单/撤单/精度/选币原语
 from real_trade_4h import (
@@ -62,6 +64,7 @@ LIVE = os.environ.get("REAL_24H_LIVE") == "1"
 SWITCH_KEY   = "real_24h"      # 自动开单开关标识（看板可切换；关闭仅跳过开新仓，监控/平仓照常）
 STOPLOSS_KEY = "stoploss_24h"  # 组内止损开关标识（看板可切换；默认关，见 db.SWITCH_DEFAULTS）
 PRESETTLE_KEY = "presettle_24h" # 结算前平开关标识（看板可切换；默认关）：结算点前 5 分钟，预测费率 ≤ PRESETTLE_RATE 的腿单独市价平
+BTCFILTER_KEY = "btcfilter_24h" # BTC 过滤开关标识（看板可切换；默认关）：开仓时 BTC 24h 涨跌 ≤ BTC_FILTER_PCT 则本周期不开新仓
 
 # ── 策略参数 ──
 WINDOW_HOURS      = 23.5                 # 窗口末=次日 00:00（原 24h→00:30）：定时平在 00:00 资金费结算前完成（A，见 CHANGELOG 2026-10-28）
@@ -74,6 +77,8 @@ PRESETTLE_RATE    = -0.30               # 结算前平阈值：该币本次预�
 PRESETTLE_LEAD_MIN = 5                  # 结算点（北京 0/8/16 点整）前 N 分钟内检查
 _last_ps_on       = None                # 结算前平开关上一次状态，切换时打一条日志
 _presettle_done   = set()               # (结算点, 行id) 已处理：每腿每个结算点只尝试一次
+BTC_FILTER_PCT    = -0.50               # BTC 过滤阈值（%）：开仓时 BTC 24h 涨跌 ≤ 此值 → 本周期不开（依据见 CHANGELOG 2026-12-16）
+_btc_skipped_anchor = None              # 已被 BTC 过滤判定跳过的周期：同一周期只判一次，避免窗口内 BTC 反弹又开出来
 OPEN_HOURS        = (0,)                 # 开仓整点：每天 00:30
 OPEN_MINUTE       = 30
 OPEN_WINDOW_MIN   = 5                     # 开仓滑动窗口（幂等）
@@ -90,6 +95,29 @@ DIRECTIONS = [
 
 
 # ── 开仓 ──
+
+def btc_filter_blocks(anchor_ts: str) -> bool:
+    """BTC 过滤：返回 True 表示现在不开仓。只拦开新仓，不影响监控/平仓。
+    - 开关关 → 不拦。
+    - BTC 24h 涨跌 ≤ BTC_FILTER_PCT → 拦下，且本周期后续不再重判。
+    - 取不到 BTC 行情 → 先不开，开仓窗口内每轮重试；整个窗口都取不到则本周期不开。"""
+    global _btc_skipped_anchor
+    if not db.get_switch(BTCFILTER_KEY):
+        return False
+    if _btc_skipped_anchor == anchor_ts:
+        return True
+    try:
+        pct = get_btc_change_pct()
+    except Exception as e:
+        log.warning(f"[BTC 过滤] {anchor_ts} 取 BTC 24h 涨跌失败，暂不开仓，窗口内重试：{e}")
+        return True
+    if pct <= BTC_FILTER_PCT:
+        _btc_skipped_anchor = anchor_ts
+        log.info(f"[BTC 过滤] BTC 24h {pct:+.2f}% ≤ {BTC_FILTER_PCT:.2f}% → {anchor_ts} 本周期跳过开仓（持仓监控/平仓照常）")
+        return True
+    log.info(f"[BTC 过滤] BTC 24h {pct:+.2f}% > {BTC_FILTER_PCT:.2f}% → 正常开仓")
+    return False
+
 
 def insert_open_record_24h(symbol: str, side_label: str, order_id: int, anchor_ts: str,
                            order: dict | None = None) -> int | None:
@@ -671,6 +699,7 @@ def main():
     log.info(f"  收尾：窗口末=开仓+{WINDOW_HOURS}h（次日 00:00 结算前），前 {CLOSE_PREP_MIN} 分钟起限价 ladder，前 {CLOSE_MARKET_MIN} 分钟市价兜底")
     log.info(f"  结算前平：开关={'开' if db.get_switch(PRESETTLE_KEY) else '关'}  结算前 {PRESETTLE_LEAD_MIN} 分钟，预测费率 ≤ {PRESETTLE_RATE:.2f}%/8h 的腿单独市价平（close_reason=结算前平）")
     log.info(f"  止损：开关={'开' if db.get_switch(STOPLOSS_KEY) else '关'}  组内合计浮盈 ≤ -{STOP_LOSS_PNL:.0f}U → 整组市价平（看板可切，close_reason=止损）")
+    log.info(f"  BTC 过滤：开关={'开' if db.get_switch(BTCFILTER_KEY) else '关'}  开仓时 BTC 24h 涨跌 ≤ {BTC_FILTER_PCT:.2f}% → 本周期不开新仓")
     log.info(f"  参数：{LEVERAGE}x  {MARGIN_PER_POS*SIZE_MULT}U/单  名义 {NOTIONAL}U（×{SIZE_MULT} 放大）")
 
     last_open_anchor = None   # 观察模式下用于同一 anchor 去重
@@ -700,7 +729,7 @@ def main():
                         if last_open_anchor != anchor_ts:
                             log.info(f"[自动开单已关闭] {anchor_ts} 本周期跳过开仓（持仓监控/平仓照常）")
                             last_open_anchor = anchor_ts
-                    else:
+                    elif not btc_filter_blocks(anchor_ts):
                         last_open_anchor = anchor_ts
                         try:
                             run_open_cycle(anchor)

@@ -921,6 +921,7 @@ SWITCH_DEFAULTS = {
     "stoploss_8h": False,
     "stoploss_24h": False,
     "presettle_24h": False,   # 结算前平（仅 24h）：默认关
+    "btcfilter_24h": False,   # BTC 过滤（仅 24h，BTC 跌时不开新仓）：默认关
 }
 
 

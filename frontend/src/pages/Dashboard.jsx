@@ -125,7 +125,7 @@ function SwitchChip({ label, checked, disabled, onChange, alert }) {
 }
 
 // ── 账户头卡：名称 + 策略说明 + 开关 + 余额/保证金/浮盈 ──
-function AccountHeader({ tag, tagTone, name, note, rt, switches, switchesLoaded, toggleSwitch, switchKey, slKey, slLabel, psKey, psLabel }) {
+function AccountHeader({ tag, tagTone, name, note, rt, switches, switchesLoaded, toggleSwitch, switchKey, slKey, slLabel, psKey, psLabel, btcKey, btcLabel }) {
   const configured = rt?.configured !== false
   const hasError = configured && rt?.error
   const positions = rt?.positions || []
@@ -146,6 +146,10 @@ function AccountHeader({ tag, tagTone, name, note, rt, switches, switchesLoaded,
           {psKey && (
             <SwitchChip label={psLabel} checked={switches[psKey] === true} disabled={!switchesLoaded}
               alert={switches[psKey] === true} onChange={v => toggleSwitch(psKey, v, 'ps')} />
+          )}
+          {btcKey && (
+            <SwitchChip label={btcLabel} checked={switches[btcKey] === true} disabled={!switchesLoaded}
+              alert={switches[btcKey] === true} onChange={v => toggleSwitch(btcKey, v, 'btc')} />
           )}
         </>
       }
@@ -264,7 +268,7 @@ export default function Dashboard() {
   const [updatedRt, setUpdatedRt] = useState(null)
   const [timeFilter, setTimeFilter] = useState('all') // 8h 按时段筛选
   // 开关：real_* 自动开单（默认开）；stoploss_* 组内止损（默认关）。真值以 /api/switches 为准
-  const [switches, setSwitches] = useState({ real_8h: true, real_24h: true, stoploss_8h: false, stoploss_24h: false, presettle_24h: false })
+  const [switches, setSwitches] = useState({ real_8h: true, real_24h: true, stoploss_8h: false, stoploss_24h: false, presettle_24h: false, btcfilter_24h: false })
   const [switchesLoaded, setSwitchesLoaded] = useState(false) // 首次成功拉到 /api/switches 前，开关灰掉，不把挂载默认值当真相展示
 
   const fetchAll = async () => {
@@ -291,7 +295,7 @@ export default function Dashboard() {
   }
   useEffect(() => { fetchAll() }, [])
 
-  // 切换开关（乐观更新，失败回滚）。kind: 'open' 自动开单 | 'sl' 组内止损
+  // 切换开关（乐观更新，失败回滚）。kind: 'open' 自动开单 | 'sl' 组内止损 | 'ps' 结算前平 | 'btc' BTC 过滤
   const toggleSwitch = async (key, val, kind = 'open') => {
     setSwitches(s => ({ ...s, [key]: val }))
     try {
@@ -302,6 +306,9 @@ export default function Dashboard() {
       } else if (kind === 'ps') {
         if (val) message.warning('已开启结算前平：0/8/16 点结算前 5 分钟，预测费率 ≤ −0.30% 的币单独市价平（不看盈亏）')
         else message.info('已关闭结算前平')
+      } else if (kind === 'btc') {
+        if (val) message.warning('已开启 BTC 过滤：00:30 开仓时 BTC 24h 涨跌 ≤ −0.50% 就不开新仓（已有持仓照常）')
+        else message.info('已关闭 BTC 过滤')
       } else {
         if (val) message.success('已开启自动开单：下个周期恢复开仓')
         else message.info('已关闭自动开单：下个周期不再开新仓（已有持仓的监控/平仓照常）')
@@ -365,7 +372,8 @@ export default function Dashboard() {
             <AccountHeader tag="子账号2" tagTone="purple" name="24h 实盘" rt={rt24}
               note="组内 +195U 提前平，否则 23:56 前定时平（00:00 结算前清仓，15x 仓位）"
               switchKey="real_24h" slKey="stoploss_24h" slLabel="止损 −390U"
-              psKey="presettle_24h" psLabel="结算前平 ≤−0.30%" {...switchProps} />
+              psKey="presettle_24h" psLabel="结算前平 ≤−0.30%"
+              btcKey="btcfilter_24h" btcLabel="BTC ≤−0.50% 不开" {...switchProps} />
             <PositionsBlock rt={rt24} strategyKey="real_24h" accountLabel="子账号2 · 24h" />
             <BatchBlock batches={loserBatches24} netPnl={net24} loading={loadingLog} />
           </div>

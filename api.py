@@ -440,19 +440,19 @@ SWITCH_KEYS = list(db.SWITCH_DEFAULTS.keys())
 
 @app.route("/api/switches")
 def get_switches():
-    """返回各开关状态（自动开单 real_* 缺记录默认开；止损 stoploss_* 缺记录默认关）。"""
+    """返回各开关状态（缺记录时取 db.SWITCH_DEFAULTS 的默认值）。"""
     saved = db.get_all_switches()
     return jsonify({k: saved.get(k, db.SWITCH_DEFAULTS[k]) for k in SWITCH_KEYS})
 
 
 @app.route("/api/switch", methods=["POST"])
 def set_switch():
-    """切换某个开关（自动开单 real_* / 组内止损 stoploss_*）。body: {key, enabled(bool)}"""
+    """切换某个开关（清单见 db.SWITCH_DEFAULTS）。body: {key, enabled(bool)}"""
     data = request.get_json(force=True, silent=True) or {}
     key = data.get("key")
     enabled = data.get("enabled")
     if key not in SWITCH_KEYS or not isinstance(enabled, bool):
-        return jsonify({"error": "参数错误：key 需为已知开关（real_8h/real_24h/stoploss_8h/stoploss_24h），enabled 需为布尔"}), 400
+        return jsonify({"error": f"参数错误：key 需为已知开关（{'/'.join(SWITCH_KEYS)}），enabled 需为布尔"}), 400
     db.set_switch(key, enabled)
     return jsonify({"ok": True, "key": key, "enabled": enabled})
 
