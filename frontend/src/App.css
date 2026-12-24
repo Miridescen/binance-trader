@@ -254,3 +254,9 @@ body { padding-right: 0 !important; overflow-x: hidden !important; }
   /* 输入框≥16px，防 iOS 点击自动放大 */
   .ant-select-selection-search-input, .ant-input, input { font-size: 16px !important; }
 }
+
+/* 看板顶部提示条（如：8h 已隐藏但仍有持仓） */
+.notice-warn {
+  margin-bottom: 16px; padding: 8px 14px; border-radius: var(--radius);
+  background: #fff7e6; border: 1px solid #ffd591; color: #ad4e00; font-size: 13px;
+}

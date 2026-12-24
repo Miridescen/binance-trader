@@ -365,6 +365,9 @@ export default function Dashboard() {
   const [sizeMult, setSizeMult] = useState(null) // 24h 仓位倍数 {next, current, min, max, ...}
   const [btcLog, setBtcLog] = useState([]) // 24h「BTC 过滤」每日记录
   const [switchesLoaded, setSwitchesLoaded] = useState(false) // 首次成功拉到 /api/switches 前，开关灰掉，不把挂载默认值当真相展示
+  // 8h 实盘暂停使用（2026-12-24）：默认隐藏，点按钮可展开；选择记在本机浏览器
+  const [show8h, setShow8h] = useState(() => localStorage.getItem('dashboard.show8h') === '1')
+  const toggle8h = () => setShow8h(v => { localStorage.setItem('dashboard.show8h', v ? '0' : '1'); return !v })
 
   const fetchAll = async () => {
     setLoadingRt(true)
@@ -437,14 +440,30 @@ export default function Dashboard() {
   const active24 = sizeMult ? (sizeMult.current || sizeMult.next) : null
 
   const switchProps = { switches, switchesLoaded, toggleSwitch }
+  // 隐藏 8h 时仍拉它的实时持仓：万一还有仓（残留/手动开），在顶部提示，避免藏起来没人看
+  const open8h = (rt?.positions || []).length
+
+  // 24h 各块：两种布局共用，只写一处
+  const head24 = (
+    <AccountHeader tag="子账号2" tagTone="purple" name="24h 实盘" rt={rt24}
+      note={`组内 ${active24 ? `+${active24.tp}U` : '止盈线'} 提前平，否则 23:56 前定时平（00:00 结算前清仓${active24 ? `，${sizeMult.current ? '当前持仓' : '下一组'} ${active24.mult}x 仓位` : ''}）`}
+      switchKey="real_24h" slKey="stoploss_24h" slLabel={active24 ? `止损 −${active24.sl}U` : '止损'}
+      psKey="presettle_24h" psLabel="结算前平 ≤−0.30%"
+      btcKey="btcfilter_24h" btcLabel="BTC ≤−0.75% 不开"
+      extraChip={<SizeMultChip info={sizeMult} balance={rt24?.balance} onSaved={fetchAll} />} {...switchProps} />
+  )
+  const positions24 = <PositionsBlock rt={rt24} strategyKey="real_24h" accountLabel="子账号2 · 24h" />
+  const batches24 = <BatchBlock batches={loserBatches24} netPnl={net24} loading={loadingLog} />
+  const btcLog24 = <BtcLogBlock rows={btcLog} batches={loserBatches24} loading={loadingLog} />
 
   return (
     <div>
       <PageHeader
         title="实盘看板"
-        subtitle="子账号1 · 8h  /  子账号2 · 24h · 跌幅榜-空（无过滤）"
+        subtitle={show8h ? '子账号1 · 8h  /  子账号2 · 24h · 跌幅榜-空（无过滤）' : '子账号2 · 24h · 跌幅榜-空（无过滤）'}
         extra={
           <>
+            <Button onClick={toggle8h}>{show8h ? '隐藏 8h 实盘' : '显示 8h 实盘'}</Button>
             <span className="page-meta">{updatedRt ? `更新于 ${updatedRt}` : '未刷新'}</span>
             <Button type="primary" icon={<ReloadOutlined />}
               loading={loadingRt || loadingLog} onClick={fetchAll}>
@@ -454,35 +473,49 @@ export default function Dashboard() {
         }
       />
 
-      {/* ── 8h（子账号1）与 24h（子账号2）左右并排；窄屏自动上下堆叠 ── */}
-      <Row gutter={[16, 16]}>
-        <Col xs={24} lg={12}>
-          <div className="panel-stack">
-            <AccountHeader tag="子账号1" tagTone="blue" name="8h 实盘" rt={rt}
-              note="组内 +10U 提前平，否则 :56 前定时平（结算前清仓）"
-              switchKey="real_8h" slKey="stoploss_8h" slLabel="止损 −20U" {...switchProps} />
-            <PositionsBlock rt={rt} strategyKey="real_8h" accountLabel="子账号1 · 8h" />
-            <BatchBlock batches={loserBatches8} netPnl={net8} loading={loadingLog}
-              extra={
-                <Select size="small" style={{ minWidth: 120 }} value={timeFilter} onChange={setTimeFilter}
-                  options={[{ label: '全部时段', value: 'all' }, ...timeOptions.map(t => ({ label: `${t} 周期`, value: t }))]} />
-              } />
-          </div>
-        </Col>
-        <Col xs={24} lg={12}>
-          <div className="panel-stack">
-            <AccountHeader tag="子账号2" tagTone="purple" name="24h 实盘" rt={rt24}
-              note={`组内 ${active24 ? `+${active24.tp}U` : '止盈线'} 提前平，否则 23:56 前定时平（00:00 结算前清仓${active24 ? `，${sizeMult.current ? '当前持仓' : '下一组'} ${active24.mult}x 仓位` : ''}）`}
-              switchKey="real_24h" slKey="stoploss_24h" slLabel={active24 ? `止损 −${active24.sl}U` : '止损'}
-              psKey="presettle_24h" psLabel="结算前平 ≤−0.30%"
-              btcKey="btcfilter_24h" btcLabel="BTC ≤−0.75% 不开"
-              extraChip={<SizeMultChip info={sizeMult} balance={rt24?.balance} onSaved={fetchAll} />} {...switchProps} />
-            <PositionsBlock rt={rt24} strategyKey="real_24h" accountLabel="子账号2 · 24h" />
-            <BatchBlock batches={loserBatches24} netPnl={net24} loading={loadingLog} />
-            <BtcLogBlock rows={btcLog} batches={loserBatches24} loading={loadingLog} />
-          </div>
-        </Col>
-      </Row>
+      {!show8h && open8h > 0 && (
+        <div className="notice-warn">
+          8h 实盘已隐藏，但子账号1 还有 {open8h} 笔持仓。
+          <Button size="small" type="link" onClick={toggle8h}>展开查看</Button>
+        </div>
+      )}
+
+      {show8h ? (
+        /* ── 8h（子账号1）与 24h（子账号2）左右并排；窄屏自动上下堆叠 ── */
+        <Row gutter={[16, 16]}>
+          <Col xs={24} lg={12}>
+            <div className="panel-stack">
+              <AccountHeader tag="子账号1" tagTone="blue" name="8h 实盘" rt={rt}
+                note="组内 +10U 提前平，否则 :56 前定时平（结算前清仓）"
+                switchKey="real_8h" slKey="stoploss_8h" slLabel="止损 −20U" {...switchProps} />
+              <PositionsBlock rt={rt} strategyKey="real_8h" accountLabel="子账号1 · 8h" />
+              <BatchBlock batches={loserBatches8} netPnl={net8} loading={loadingLog}
+                extra={
+                  <Select size="small" style={{ minWidth: 120 }} value={timeFilter} onChange={setTimeFilter}
+                    options={[{ label: '全部时段', value: 'all' }, ...timeOptions.map(t => ({ label: `${t} 周期`, value: t }))]} />
+                } />
+            </div>
+          </Col>
+          <Col xs={24} lg={12}>
+            <div className="panel-stack">
+              {head24}
+              {positions24}
+              {btcLog24}
+              {batches24}
+            </div>
+          </Col>
+        </Row>
+      ) : (
+        /* ── 只看 24h：头卡占满一行；中间左边持仓、右边 BTC 过滤记录；周期记录放最下面 ── */
+        <div className="panel-stack">
+          {head24}
+          <Row gutter={[16, 16]}>
+            <Col xs={24} xl={12}>{positions24}</Col>
+            <Col xs={24} xl={12}>{btcLog24}</Col>
+          </Row>
+          {batches24}
+        </div>
+      )}
     </div>
   )
 }
