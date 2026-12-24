@@ -148,6 +148,7 @@ a { color: inherit; }
 .stat-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .stat-strip > * { padding: 14px 16px; border-right: 1px solid var(--border); }
 .stat-strip > *:last-child { border-right: none; }
+.stat-strip-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
 /* ── 小标签 / 键值 ───────────────────────────────── */
 .chip {
@@ -242,6 +243,10 @@ body { padding-right: 0 !important; overflow-x: hidden !important; }
   .stat-strip > * { padding: 10px; }
   .stat-strip .stat-value { font-size: 17px; letter-spacing: -.2px; }
   .stat-strip .stat-label { font-size: 11px; }
+  /* 四格在手机上排成 2×2 */
+  .stat-strip-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-strip-4 > *:nth-child(2n) { border-right: none; }
+  .stat-strip-4 > *:nth-child(-n+2) { border-bottom: 1px solid var(--border); }
   .stat-value { font-size: 20px; }
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .stat-card { padding: 12px; }

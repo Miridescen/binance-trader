@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Row, Col, Table, Spin, Button, Select, Switch, InputNumber, message, Modal } from 'antd'
-import { ReloadOutlined, WalletOutlined, DollarOutlined, FireOutlined } from '@ant-design/icons'
+import { ReloadOutlined, WalletOutlined, DollarOutlined, FireOutlined, LineChartOutlined } from '@ant-design/icons'
 import axios from 'axios'
 import { PnlCell, Num, Chip, Panel, PageHeader, Stat } from '../components/ui'
 import { pnlColor, pnlTone, fmtSigned } from '../lib/fmt'
@@ -177,7 +177,7 @@ function SizeMultChip({ info, balance, onSaved }) {
 }
 
 // ── 账户头卡：名称 + 策略说明 + 开关 + 余额/保证金/浮盈 ──
-function AccountHeader({ tag, tagTone, name, note, rt, switches, switchesLoaded, toggleSwitch, switchKey, slKey, slLabel, psKey, psLabel, btcKey, btcLabel, extraChip }) {
+function AccountHeader({ tag, tagTone, name, note, rt, switches, switchesLoaded, toggleSwitch, switchKey, slKey, slLabel, psKey, psLabel, btcKey, btcLabel, extraChip, extraStat }) {
   const configured = rt?.configured !== false
   const hasError = configured && rt?.error
   const positions = rt?.positions || []
@@ -212,7 +212,7 @@ function AccountHeader({ tag, tagTone, name, note, rt, switches, switchesLoaded,
       ) : hasError ? (
         <div style={{ padding: 16, color: pnlColor(-1) }}>查询失败：{String(rt.error).slice(0, 60)}</div>
       ) : (
-        <div className="stat-strip">
+        <div className={`stat-strip${extraStat ? ' stat-strip-4' : ''}`}>
           <Stat icon={<WalletOutlined />} label="账户余额" unit="U"
             value={<Num value={rt?.balance ?? 0} digits={2} />} />
           <Stat icon={<DollarOutlined />} label="保证金占用" unit="U" tone={rt?.margin_used > 0 ? 'brand' : undefined}
@@ -220,6 +220,7 @@ function AccountHeader({ tag, tagTone, name, note, rt, switches, switchesLoaded,
           <Stat icon={<FireOutlined />} label="持仓浮盈" unit="U" tone={losers.length ? pnlTone(floating) : 'flat'}
             value={losers.length ? fmtSigned(floating) : '—'}
             hint={`${losers.length} 笔持仓中`} />
+          {extraStat}
         </div>
       )}
     </Panel>
@@ -450,10 +451,15 @@ export default function Dashboard() {
       switchKey="real_24h" slKey="stoploss_24h" slLabel={active24 ? `止损 −${active24.sl}U` : '止损'}
       psKey="presettle_24h" psLabel="结算前平 ≤−0.30%"
       btcKey="btcfilter_24h" btcLabel="BTC ≤−0.75% 不开"
-      extraChip={<SizeMultChip info={sizeMult} balance={rt24?.balance} onSaved={fetchAll} />} {...switchProps} />
+      extraChip={<SizeMultChip info={sizeMult} balance={rt24?.balance} onSaved={fetchAll} />}
+      extraStat={
+        <Stat icon={<LineChartOutlined />} label="累计净" unit="U" tone={loadingLog && !loserBatches24.length ? 'flat' : pnlTone(net24)}
+          value={loserBatches24.length ? fmtSigned(net24) : '—'}
+          hint={`${loserBatches24.length} 组 · 已扣手续费和资金费`} />
+      }
+      {...switchProps} />
   )
   const positions24 = <PositionsBlock rt={rt24} strategyKey="real_24h" accountLabel="子账号2 · 24h" />
-  const batches24 = <BatchBlock batches={loserBatches24} netPnl={net24} loading={loadingLog} />
   const btcLog24 = <BtcLogBlock rows={btcLog} batches={loserBatches24} loading={loadingLog} />
 
   return (
@@ -501,19 +507,17 @@ export default function Dashboard() {
               {head24}
               {positions24}
               {btcLog24}
-              {batches24}
             </div>
           </Col>
         </Row>
       ) : (
-        /* ── 只看 24h：头卡占满一行；中间左边持仓、右边 BTC 过滤记录；周期记录放最下面 ── */
+        /* ── 只看 24h：头卡占满一行；中间左边持仓、右边 BTC 过滤记录；24h 周期记录不单列（BTC 过滤记录已含每天净盈亏），累计净放在账户卡里 ── */
         <div className="panel-stack">
           {head24}
           <Row gutter={[16, 16]}>
             <Col xs={24} xl={12}>{positions24}</Col>
             <Col xs={24} xl={12}>{btcLog24}</Col>
           </Row>
-          {batches24}
         </div>
       )}
     </div>
